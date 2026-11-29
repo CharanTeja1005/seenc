@@ -43,6 +43,7 @@ class Setting {
   setDesc() { return this; }
   addText(build: (t: unknown) => void) { build(chain()); return this; }
   addDropdown(build: (t: unknown) => void) { build(chain()); return this; }
+  addToggle(build: (t: unknown) => void) { build(chain()); return this; }
   addButton(build: (b: unknown) => void) {
     const button: Button = { label: "", row: this.name, click: () => {} };
     const api: any = chain({
@@ -209,6 +210,8 @@ test("built plugin: pair, first sync, edit, delete, conflict", { skip: !hasTails
     id === "obsidian" ? obsidian : id === "http" ? testHttp : load(id, ...rest);
   const g = globalThis as any;
   g.window = globalThis;
+  let reloads = 0;
+  g.location = { reload: () => void reloads++ };
   g.document = { visibilityState: "visible" };
   const SeencPlugin = require("../dist/main.js").default;
 
@@ -239,6 +242,17 @@ test("built plugin: pair, first sync, edit, delete, conflict", { skip: !hasTails
   laptopFiles.put("Daily/today.md", "Milk\nEggs\nBread\nRice");
   laptopFiles.put("keep.md", "keep");
   laptopFiles.put(".obsidian/app.json", "{}");
+  laptopFiles.put(".obsidian/appearance.json", '{"cssTheme":"sample theme"}');
+  laptopFiles.put(".obsidian/community-plugins.json", '["dataview","seenc"]');
+  laptopFiles.put(".obsidian/themes/sample theme/theme.css", "body { color: teal }");
+  laptopFiles.put(".obsidian/snippets/sidebar.css", ".nav {}");
+  laptopFiles.put(".obsidian/plugins/dataview/main.js", "x".repeat(2_500_000)); // several chunks
+  laptopFiles.put(".obsidian/plugins/dataview/manifest.json", '{"id":"dataview"}');
+  laptopFiles.put(".obsidian/plugins/example-sync/data.json", '{"token":"secret"}');
+  laptopFiles.put(".obsidian/workspace.json", "laptop layout");
+  // What a fresh phone vault already has.
+  phoneFiles.put(".obsidian/appearance.json", "{}");
+  phoneFiles.put(".obsidian/community-plugins.json", '["obsidian42-brat","seenc"]');
 
   const laptop = await start(laptopFiles, true);
   t.after(() => laptop.onunload());
@@ -251,11 +265,22 @@ test("built plugin: pair, first sync, edit, delete, conflict", { skip: !hasTails
   answers.set("Add this device?", "Approve");
   answers.set("First sync", "Start");
   // Windows open on whichever device asks, so the desktop flag no longer matters.
+  answers.set("Reload to finish", "Reload now");
   await phone.pair(code, "Phone");
   await settle();
-  assert.deepEqual(windows, ["Add this device?", "First sync"]);
+  assert.deepEqual(windows, ["Add this device?", "First sync", "Reload to finish"]);
+  assert.equal(reloads, 1, "the phone offered to reload, and did");
+  // Out of the box: settings, theme, snippet and plugin arrive with the notes.
+  for (const path of [
+    "app.json", "appearance.json", "community-plugins.json", "themes/sample theme/theme.css",
+    "snippets/sidebar.css", "plugins/dataview/main.js", "plugins/dataview/manifest.json",
+  ]) {
+    assert.equal(phoneFiles.get(`.obsidian/${path}`), laptopFiles.get(`.obsidian/${path}`), path);
+  }
+  assert.equal(phoneFiles.get(".obsidian/plugins/example-sync/data.json"), undefined);
+  assert.equal(phoneFiles.get(".obsidian/workspace.json"), undefined);
+  assert.equal(phoneFiles.get(".obsidian/plugins/seenc/data.json"), undefined);
   assert.deepEqual(notesOn(phoneFiles), notesOn(laptopFiles), phone.status);
-  assert.equal(phoneFiles.get(".obsidian/app.json"), undefined);
   assert.ok(notices.some((n) => n.includes("Linked (linked)")), "the link is reported");
   laptopFiles.put("Linked/outside.md", "not part of the vault");
   await phone.syncNow(true);
@@ -363,6 +388,41 @@ test("built plugin: pair, first sync, edit, delete, conflict", { skip: !hasTails
   assert.equal(phoneFiles.get("Why.md"), "keep me", phone.status);
   assert.ok(notices.some((n) => n.includes("Why.md -> Why?.md")), "the user is told");
   assert.match(phone.status, /1 old copies kept/);
+
+  // A later change of style on the laptop follows. A change on the phone does not go back.
+  laptopFiles.put(".obsidian/snippets/sidebar.css", ".nav { color: red }");
+  phoneFiles.put(".obsidian/app.json", '{"phone":true}');
+  const windowsBefore = windows.length;
+  await phone.syncNow(true);
+  assert.equal(phoneFiles.get(".obsidian/snippets/sidebar.css"), ".nav { color: red }");
+  assert.equal(laptopFiles.get(".obsidian/app.json"), "{}");
+  assert.equal(phoneFiles.get(".obsidian/app.json"), '{"phone":true}');
+  assert.equal(windows.length, windowsBefore, "later changes do not open a window");
+  assert.ok(notices.some((n) => n.includes("Reload Obsidian to apply")));
+
+  // A replaced setting can be restored from the backups.
+  const old = (await phone.replica.listBackups()).find(
+    (b: any) => b.path === ".obsidian/snippets/sidebar.css",
+  );
+  assert.ok(old, "the old style was saved");
+  Modal.prototype.close = () => {};
+  phone.openBackups();
+  await settle();
+  const list = openWindows.at(-1)!;
+  await list.contentEl.buttons.find((b: Button) => b.label === "View" && b.row === old.path)!.click();
+  await settle();
+  Modal.prototype.close = autoClose;
+  await list.contentEl.buttons.find((b: Button) => b.label === "Restore this version")!.click();
+  await settle();
+  assert.equal(phoneFiles.get(".obsidian/snippets/sidebar.css"), ".nav {}", notices.at(-1));
+  assert.equal(laptopFiles.get(".obsidian/snippets/sidebar.css"), ".nav { color: red }");
+
+  // Switched off, nothing in the settings folder is touched.
+  phone.data.copySettings = false;
+  laptopFiles.put(".obsidian/appearance.json", "new look");
+  await phone.syncNow(true);
+  assert.notEqual(phoneFiles.get(".obsidian/appearance.json"), "new look");
+  phone.data.copySettings = true;
 
   // Removing the phone on the laptop blocks it.
   await laptop.server.removeDevice(laptop.data.mainState.devices[0].id);

@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { isConflictPath } from "../core/paths.ts";
 import { resolveConflict, restoreVersion } from "../core/resolve.ts";
 import { retryDelay } from "../core/retry.ts";
+import { mirrorSettings, type MirrorReport } from "../core/settings.ts";
 import { sync, type SyncReport } from "../core/sync.ts";
 import { RemoteVault, mainVersion, pairingStatus, requestPairing, type Send } from "../net/client.ts";
 import { listen, tailscaleIp } from "../net/http.ts";
@@ -13,6 +14,7 @@ import { ICON, registerIcon } from "./brand.ts";
 import { nodeLinks } from "./links.ts";
 import { BackupModal, ConflictModal, ask } from "./modals.ts";
 import { SettingsTab } from "./settings.ts";
+import { SettingsReplica } from "./settings-replica.ts";
 import { VaultReplica } from "./vault-replica.ts";
 
 const TYPING_PAUSE_MS = 3000;
@@ -35,6 +37,8 @@ export interface Data {
   role: "main" | "client";
   mainState?: MainState;
   connection?: Connection;
+  /** On unless switched off: take settings, styles and plugins from the main. */
+  copySettings?: boolean;
 }
 
 function sendTo(host: string, port: number): Send {
@@ -54,12 +58,18 @@ function sendTo(host: string, port: number): Send {
   };
 }
 
+type Result = SyncReport & { settings?: MirrorReport & { first: boolean } };
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default class SeencPlugin extends Plugin {
   data!: Data;
   status = "Starting...";
   replica!: VaultReplica;
+  private settingsFiles!: SettingsReplica;
+  private configDir = "";
+  /** One reload reminder per run is enough after the first copy. */
+  private remindedToReload = false;
   server?: SyncServer;
   private http?: Server;
   private typedAt = new Map<string, number>();
@@ -88,11 +98,19 @@ export default class SeencPlugin extends Plugin {
     );
     const dir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
     const adapter = this.app.vault.adapter;
+    const links = adapter instanceof FileSystemAdapter ? nodeLinks(adapter.getBasePath()) : undefined;
     this.replica = new VaultReplica(
       adapter,
       dir,
       (path) => Date.now() - (this.typedAt.get(path) ?? 0) < TYPING_PAUSE_MS,
-      adapter instanceof FileSystemAdapter ? nodeLinks(adapter.getBasePath()) : undefined,
+      links,
+    );
+    this.configDir = this.app.vault.configDir;
+    this.settingsFiles = new SettingsReplica(
+      adapter,
+      this.configDir,
+      (path, data) => this.replica.backup(path, data),
+      links,
     );
     this.registerEvent(
       this.app.workspace.on("editor-change", (_editor, info) => {
@@ -165,6 +183,7 @@ export default class SeencPlugin extends Plugin {
     await this.save();
     this.server = new SyncServer({
       vault: this.replica,
+      settings: this.settingsFiles,
       state: this.data.mainState,
       saveState: () => this.save(),
       version: () => this.version,
@@ -195,7 +214,8 @@ export default class SeencPlugin extends Plugin {
     const yes = await ask(
       this.app,
       "Add this device?",
-      `"${name}" wants to sync all notes in this vault. Approve only if you are adding it now.`,
+      `"${name}" will get all notes in this vault, and its settings and plugins, ` +
+        "which may include keys or passwords. Approve only if you are adding it now.",
       "Approve",
       "Reject",
     );
@@ -226,6 +246,7 @@ export default class SeencPlugin extends Plugin {
       this.data.connection = { host: code.host, port: code.port, token, mainId, deviceName };
       // A new pairing starts fresh, so its first sync cannot delete anything.
       await this.baseStore(mainId).clear();
+      await this.settingsStore(mainId).clear();
       await this.save();
       this.status = "Paired.";
       await this.syncNow(true);
@@ -238,6 +259,10 @@ export default class SeencPlugin extends Plugin {
     delete this.data.connection;
     this.status = "Not paired.";
     await this.save();
+  }
+
+  private settingsStore(mainId: string) {
+    return new JournalBaseStore(this.app.vault.adapter, `${this.pluginDir}/settings-${mainId}.jsonl`);
   }
 
   private baseStore(mainId: string) {
@@ -286,6 +311,7 @@ export default class SeencPlugin extends Plugin {
     try {
       const report = await this.runSync(connection);
       if (report) this.show(report, manual);
+      if (report?.settings) void this.offerReload(report.settings);
     } catch (e) {
       this.status = `Not synced: ${message(e)}`;
       if (manual) new Notice(`Seenc: ${this.status}`);
@@ -307,7 +333,7 @@ export default class SeencPlugin extends Plugin {
     if (!this.unloaded) this.syncSoon(retryDelay(this.failures++));
   }
 
-  private async runSync(connection: Connection): Promise<SyncReport | null> {
+  private async runSync(connection: Connection): Promise<Result | null> {
     const send = sendTo(connection.host, connection.port);
     const base = this.baseStore(connection.mainId);
     const firstSync = (await base.load()).size === 0;
@@ -325,6 +351,9 @@ export default class SeencPlugin extends Plugin {
           "First sync",
           `This device has ${mine} files and the main device has ${theirs}. ` +
             "Nothing will be deleted. Files that differ are kept as two copies. " +
+            (this.data.copySettings === false
+              ? ""
+              : "Settings, styles and plugins here are replaced by the main device's. ") +
             "Keep Obsidian open until it finishes.",
           "Start",
         );
@@ -337,16 +366,57 @@ export default class SeencPlugin extends Plugin {
         this.status = "Syncing...";
       }
       this.lastVersion = remote.version;
-      return await sync({
+      const report: Result = await sync({
         local: this.replica,
         remote,
         base,
         deviceName: connection.deviceName,
         confirmDeletes: (paths) => this.confirmDeletes(paths),
       });
+      // Notes first. A problem with settings never holds them back.
+      if (this.data.copySettings !== false) await this.copySettings(connection, remote, report);
+      return report;
     } finally {
       await remote.close().catch(() => {});
     }
+  }
+
+  private async copySettings(connection: Connection, remote: RemoteVault, report: Result) {
+    const store = this.settingsStore(connection.mainId);
+    const first = (await store.load()).size === 0;
+    try {
+      const mirrored = await mirrorSettings({
+        source: remote.settings(),
+        target: this.settingsFiles,
+        base: store,
+      });
+      report.retry.push(...mirrored.retry);
+      if (mirrored.updated.length + mirrored.removed.length) {
+        report.settings = { ...mirrored, first };
+      }
+    } catch (e) {
+      report.retry.push({ path: "settings", reason: message(e) });
+    }
+  }
+
+  /** Obsidian reads settings when it starts, and may save its old ones over new files. */
+  private async offerReload(settings: NonNullable<Result["settings"]>) {
+    if (!settings.first) {
+      if (!this.remindedToReload) {
+        new Notice("Seenc updated settings from the main device. Reload Obsidian to apply them.", 15000);
+      }
+      this.remindedToReload = true;
+      return;
+    }
+    const yes = await ask(
+      this.app,
+      "Reload to finish",
+      `Copied ${settings.updated.length} settings, style and plugin files from the main device. ` +
+        "Reload Obsidian now to use them.",
+      "Reload now",
+      "Later",
+    );
+    if (yes) window.location.reload();
   }
 
   private async confirmDeletes(paths: string[]): Promise<boolean> {
@@ -363,8 +433,12 @@ export default class SeencPlugin extends Plugin {
     return yes;
   }
 
-  private show(report: SyncReport, manual: boolean) {
-    const changed = report.copied.length + report.deleted.length + report.merged.length;
+  private show(report: Result, manual: boolean) {
+    const changed =
+      report.copied.length +
+      report.deleted.length +
+      report.merged.length +
+      (report.settings ? report.settings.updated.length + report.settings.removed.length : 0);
     this.status = report.retry.length
       ? `${report.retry.length} files not synced yet: ${report.retry[0].reason}`
       : `Synced at ${new Date().toLocaleTimeString()} (${changed} changed)`;
@@ -407,7 +481,13 @@ export default class SeencPlugin extends Plugin {
           : "(not a text file)",
       restore: async (backup) => {
         try {
-          await restoreVersion(this.replica, backup.path, await this.replica.read(backup.file));
+          const data = await this.replica.read(backup.file);
+          const folder = `${this.configDir}/`;
+          if (backup.path.startsWith(folder)) {
+            await restoreVersion(this.settingsFiles, backup.path.slice(folder.length), data);
+          } else {
+            await restoreVersion(this.replica, backup.path, data);
+          }
           new Notice(`Seenc: restored ${backup.path}`);
           if (this.data.role === "client") this.syncSoon(0);
           return true;

@@ -31,6 +31,8 @@ export interface MainState {
 
 export interface ServerOptions {
   vault: Replica;
+  /** Settings, styles and plugins. Other devices can only read them. */
+  settings?: Replica;
   state: MainState;
   saveState: () => Promise<void>;
   /** A new device is waiting. The user must call approve() or reject(). */
@@ -52,6 +54,8 @@ interface Session {
   deviceId: string;
   lastUsed: number;
   read?: { path: string; data: Uint8Array };
+  /** The settings files offered in this session. Nothing else can be read. */
+  settings?: Set<string>;
   upload?: { chunks: Uint8Array[]; size: number };
 }
 
@@ -213,6 +217,25 @@ export class SyncServer {
     return json({ session: this.session.id, version: this.options.version() });
   }
 
+  private async sendFile(
+    session: Session,
+    from: Replica,
+    kind: string,
+    path: string,
+    url: URL,
+  ): Promise<WireResponse> {
+    const offset = Number(url.searchParams.get("offset"));
+    if (!Number.isSafeInteger(offset) || offset < 0) return fail(STATUS.badRequest, "Bad offset.");
+    // Read the file once per transfer, not once per chunk.
+    const key = `${kind}/${path}`;
+    if (offset === 0 || session.read?.path !== key) {
+      session.read = { path: key, data: await from.read(path) };
+    }
+    const chunk = session.read.data.slice(offset, offset + CHUNK_BYTES);
+    if (offset + chunk.length >= session.read.data.length) session.read = undefined;
+    return { status: STATUS.ok, body: chunk };
+  }
+
   private async inSession(session: Session, url: URL, body: Uint8Array): Promise<WireResponse> {
     const { vault } = this.options;
     const route = url.pathname;
@@ -223,6 +246,18 @@ export class SyncServer {
     if (route === "/v1/list") {
       const files = [...(await vault.list())];
       return json({ files, links: (await vault.links?.()) ?? [] });
+    }
+
+    // There is deliberately no way to write or remove settings from outside.
+    if (route === "/v1/settings/list" && this.options.settings) {
+      const files = [...(await this.options.settings.list())];
+      session.settings = new Set(files.map(([path]) => path));
+      return json({ files, links: (await this.options.settings.links?.()) ?? [] });
+    }
+    if (route === "/v1/settings/read" && this.options.settings) {
+      const path = url.searchParams.get("path") ?? "";
+      if (!session.settings?.has(path)) return fail(STATUS.badRequest, "Not a shared setting.");
+      return this.sendFile(session, this.options.settings, "settings", path, url);
     }
 
     if (route === "/v1/upload") {
@@ -242,17 +277,7 @@ export class SyncServer {
     const path = url.searchParams.get("path") ?? "";
     if (!isSafePath(path)) return fail(STATUS.badRequest, "Unsafe path.");
 
-    if (route === "/v1/read") {
-      const offset = Number(url.searchParams.get("offset"));
-      if (!Number.isSafeInteger(offset) || offset < 0) return fail(STATUS.badRequest, "Bad offset.");
-      // Read the file once per transfer, not once per chunk.
-      if (offset === 0 || session.read?.path !== path) {
-        session.read = { path, data: await vault.read(path) };
-      }
-      const chunk = session.read.data.slice(offset, offset + CHUNK_BYTES);
-      if (offset + chunk.length >= session.read.data.length) session.read = undefined;
-      return { status: STATUS.ok, body: chunk };
-    }
+    if (route === "/v1/read") return this.sendFile(session, vault, "notes", path, url);
 
     const expected = url.searchParams.get("expected");
     if (route === "/v1/commit") {

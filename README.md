@@ -14,14 +14,15 @@
 
 One computer is the **main device**. Your phone and other devices connect to it.
 
-```text
-Phone, tablet or second computer
-       (starts each sync)
-               ^
-               |  over Tailscale
-               v
-         Main computer
-        (Obsidian open)
+```mermaid
+flowchart TD
+    A["New device: empty vault"] --> B["Install Seenc with BRAT"]
+    B --> C["Pair with a code and approve on the main"]
+    C --> D["First sync, over Tailscale"]
+    D --> E["Reload Obsidian"]
+    E --> F["Everyday sync"]
+    F --> G["Notes and attachments<br/>Main &lt;--&gt; New device"]
+    F --> H["Settings, styles, plugins<br/>Main --&gt; New device"]
 ```
 
 Sync runs when you open or return to Obsidian on a connected device, a few
@@ -34,6 +35,7 @@ on screen, it also checks the main device for changes every few seconds.
 |---|---|
 | **Two-way sync** | Carries new files, edits and deletes in both directions |
 | **Auto-merge** | Combines edits to different lines of a Markdown note |
+| **Your look and plugins** | Copies themes, CSS, plugins and settings from the main device to the others |
 | **Conflict copies** | Keeps both versions when edits clash, for you to resolve later |
 | **Bulk-delete check** | Asks before one sync deletes more than 10 files |
 | **10-day backups** | Saves old versions replaced or removed by sync, ready to restore |
@@ -74,6 +76,24 @@ Start with an **empty vault** on the device you are adding.
 
 The code works once and expires after 10 minutes. The first sync never deletes
 files. If a file differs between the two devices, both versions are kept.
+Settings are different: the new device takes the main device's, and the ones it
+replaces are backed up. When Seenc asks, tap **Reload now** to use them.
+
+## Settings, styles and plugins
+
+These travel **one way: from the main device to the others**.
+
+- Included: themes, CSS snippets, icons, community plugins and their settings,
+  and Obsidian's settings.
+- A change made on another device stays there until the main device changes the
+  same file. It is never sent back, so another device cannot add plugin code to
+  the main.
+- Not included: open tabs and layout, Seenc's own data, Obsidian Sync's settings,
+  and other sync tools: any plugin with `sync` in its ID, Remotely Save and Git.
+- Reload Obsidian after an update, if Seenc asks.
+- To keep a device's own setup, turn off **Copy settings and styles** on it
+  **before pairing**.
+- Update Seenc on the main device too. An older main cannot send settings.
 
 ## Everyday use
 
@@ -87,7 +107,8 @@ files. If a file differs between the two devices, both versions are kept.
 
 ## What does not sync
 
-- Hidden files and folders, including `.obsidian` (your settings and plugins) and `.trash`
+- Hidden files and folders, such as `.trash`. Parts of `.obsidian` are copied one
+  way, as described above
 - Linked files and folders. Only computers can check for links
 - Paths containing `? : * " < > |` or a backslash
 - Paths that differ only in capital letters
@@ -117,7 +138,10 @@ are left out without a message.
 - Every device needs your approval and gets its own access token. The main device
   stores only a fingerprint (hash) of it. The paired device keeps the token in the
   Seenc plugin folder.
-- A paired device can read and change all synced files. Remove any device you lose.
+- A paired device can read and change all synced notes and attachments. It can
+  read the shared settings but cannot change them on the main.
+- **Plugin settings can contain API keys or passwords.** They are copied to your
+  paired devices. Pair only devices you trust. Remove any device you lose.
 
 ## Testing status
 
@@ -125,7 +149,9 @@ are left out without a message.
 |---|---|
 | Linux main + Android phone, with test files | Core sync, conflicts, restore, bulk-delete check, linked-folder skip and a 30 MB file in both directions |
 | Automated tests with simulated devices | Included in `test/`, with injected failures |
-| Move protection, automatic retry | Automated tests only, so far |
+| Move protection | On the phone: one move into a linked folder name. Other cases: automated tests only |
+| Automatic retry | Automated tests only, so far |
+| Settings, styles and plugins | Linux desktop test with a copy of a real vault. Not yet checked on a phone |
 | Transfer interrupted on a phone | Not yet confirmed |
 | macOS, Windows, iOS | Not tested |
 

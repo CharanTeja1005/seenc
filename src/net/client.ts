@@ -114,11 +114,29 @@ export class RemoteVault implements Replica {
   }
 
   async read(path: string): Promise<Uint8Array> {
+    return this.download("read", path);
+  }
+
+  /** The main's settings, which can only be read. */
+  settings(): Pick<Replica, "list" | "read" | "links"> {
+    let linked: string[] = [];
+    return {
+      list: async () => {
+        const reply = decodeJson(await this.request("settings/list"));
+        linked = reply.links;
+        return new Map(reply.files);
+      },
+      links: async () => linked,
+      read: (path) => this.download("settings/read", path),
+    };
+  }
+
+  private async download(route: string, path: string): Promise<Uint8Array> {
     const chunks: Uint8Array[] = [];
     let size = 0;
     let chunk: Uint8Array;
     do {
-      chunk = await this.request("read", { path, offset: String(size) });
+      chunk = await this.request(route, { path, offset: String(size) });
       chunks.push(chunk);
       size += chunk.length;
     } while (chunk.length === CHUNK_BYTES);

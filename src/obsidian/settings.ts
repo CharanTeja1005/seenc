@@ -92,6 +92,18 @@ export class SettingsTab extends PluginSettingTab {
   private clientSettings() {
     const { containerEl, plugin } = this;
     const connection = plugin.data.connection;
+    new Setting(containerEl)
+      .setName("Copy settings and styles")
+      .setDesc(
+        "Themes, CSS, plugins and their settings, from the main device to this one only. " +
+          "A change made here stays until the main device changes the same file.",
+      )
+      .addToggle((t) =>
+        t.setValue(plugin.data.copySettings !== false).onChange(async (on) => {
+          plugin.data.copySettings = on;
+          await plugin.save();
+        }),
+      );
     if (connection) {
       new Setting(containerEl)
         .setName(`Paired as "${connection.deviceName}"`)

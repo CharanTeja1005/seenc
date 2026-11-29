@@ -89,7 +89,33 @@ The base lists every file at the last sync, so a deleted file is still known.
 - Tailscale admin: disable key expiry on these devices.
 
 ## Skipped
-`.obsidian`, `.trash`, `.git`, `.FilesByGallery`, `.DS_Store`, plugin backups and base.
+Hidden files and folders: `.trash`, `.git`, `.FilesByGallery`, `.DS_Store`, plugin
+backups and records. `.obsidian` is not part of two-way sync; see below.
+
+## Settings, styles and plugins
+Copied **one way, main to others** (`src/core/settings.ts`).
+- Why one way: plugins are code, so a paired device must not be able to add or
+  change them on the main. It also stops a new device's defaults replacing the
+  main's. The protocol has no way to write settings on the main, and only files
+  offered in the session's settings list can be read.
+- Shared: top-level `*.json` (not `workspace*` or `sync.json`), `themes/`,
+  `snippets/`, `icons/` and `plugins/<id>/`.
+- Never: `plugins/seenc` (role, tokens, backups, records), other sync plugins,
+  hidden names, `node_modules`, sync-conflict copies, linked items.
+- A device's own change stays until the main changes that file. No conflict
+  copies. Replaced and removed files are backed up and can be restored.
+- Removal follows only for unchanged files that came from the main. An empty
+  list from the main removes nothing. `seenc` is kept in the enabled plugins.
+- Obsidian may save its old settings over new files, so the first copy asks to
+  reload. Later copies show a notice once per run.
+- The main's version number does not rise for settings changes: they arrive with
+  the next sync (opening or returning to the app, an edit, or "Sync now").
+- Tested in real Obsidian 1.15.1 on Linux as the receiving device, from a copy of
+  a real vault served by a test main: 316 notes and attachments and 87 settings
+  files arrived identical; theme and CSS snippet were active after reload; 15 of
+  17 plugins loaded (the other 2 raised a class error in their own code on these
+  identical files); a later snippet change arrived; nothing was written to the
+  main. Not yet run on a phone.
 
 ## Linked files and folders
 A link can lead outside the vault, for example to work files.
@@ -113,6 +139,11 @@ never as deletions.
 A rename or move is a delete plus an add. If a file is moved to a skipped place
 (a skipped name, or a linked folder name), the other copy is **kept** and a
 warning names both paths.
+- Passed with 0.1.1 on the laptop and Android phone: a phone note moved into a
+  linked folder name stayed on the laptop through a later sync, and the phone
+  showed "1 old copies kept" (user's report). The user did not notice a pop-up
+  when it happened, only after "Sync now" or in the status; cause not checked.
+  A later screenshot showed the kept-copy pop-up after "Sync now".
 - Recognised when the moved file is unchanged. Once recognised, it stays kept
   even if the moved file is edited.
 - Give the file a supported name to finish the rename. Deleting the skipped file
@@ -133,7 +164,7 @@ warning names both paths.
 6. Confirm the file count and size. First sync. Keep Obsidian open.
 
 - To remove a device, delete it from the laptop's list. Its notes stay on it.
-- `.obsidian` is skipped: set up other plugins and settings on each device.
+- Settings, styles and plugins arrive from the main with the first sync.
 
 ## Large data
 - After the first sync, only new or changed files transfer (whole files).
@@ -177,6 +208,9 @@ warning names both paths.
 - A lasting conflict badge (a notice and a "Resolve conflicts" command exist).
 
 ## To verify on real devices
+- Automatic retry on a phone. One try (a dummy note made unreadable for 20 s)
+  was inconclusive: the note reached the phone with the right text, but no
+  failed sync was seen, and it is not known which sync delivered it.
 - A transfer interrupted partway through, on Android. (A 30 MB file went to the
   phone and, after a rename there, came back with the same SHA-256.)
 - App killed while writing a new or non-Markdown file: it may be left partial.
