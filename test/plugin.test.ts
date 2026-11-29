@@ -19,6 +19,10 @@ const windows: string[] = [];
 const notices: string[] = [];
 const openWindows: any[] = [];
 const platform = { isDesktopApp: true, isMobile: false };
+/** Not the real port, so a running Obsidian is never touched. */
+const TEST_PORT = 27999;
+/** Set to make one request fail, like a short drop in the connection. */
+let dropOnce = "";
 
 type Button = { label: string; row: string; click: () => unknown };
 const chain = (extra: object = {}): any => {
@@ -56,7 +60,10 @@ const element = (): any => {
     buttons: [] as Button[],
     empty: () => void (el.buttons.length = 0),
     setText() {},
-    createEl: () => chain(),
+    createEl: (tag: string, options?: { attr?: { src?: string } }) => {
+      if (tag === "img") brand.images.push(options?.attr?.src ?? "");
+      return chain();
+    },
     // Rows inside the window share its list of buttons.
     createDiv: () => el,
   };
@@ -91,13 +98,19 @@ class Plugin {
   constructor(app: unknown) { this.app = app; }
   async loadData() { return this.saved; }
   async saveData(data: unknown) { this.saved = structuredClone(data); }
-  addRibbonIcon() {}
+  addRibbonIcon(icon: string) {
+    assert.ok(brand.icons.has(icon), "register the icon before adding the button");
+    brand.ribbon = icon;
+  }
   addCommand() {}
   addSettingTab(tab: any) { this.app.tab = tab; }
   registerEvent() {}
   registerDomEvent() {}
   registerInterval(id: NodeJS.Timeout) { clearInterval(id); }
 }
+
+/** What the plugin showed of its logo. */
+const brand = { icons: new Map<string, string>(), ribbon: "", images: [] as string[] };
 
 class FileSystemAdapter {
   root = "";
@@ -106,6 +119,7 @@ class FileSystemAdapter {
 
 const obsidian = {
   FileSystemAdapter,
+  addIcon: (id: string, svg: string) => void brand.icons.set(id, svg),
   Plugin,
   Modal,
   Setting,
@@ -113,7 +127,13 @@ const obsidian = {
   Notice: class { constructor(m: string) { notices.push(m); } },
   Platform: platform,
   requestUrl: async (r: any) => {
-    const reply = await fetch(r.url, { method: r.method, headers: r.headers, body: r.body });
+    if (dropOnce && r.url.includes(dropOnce)) {
+      dropOnce = "";
+      throw new Error("connection lost");
+    }
+    const url = r.url.replace(":27183/", `:${TEST_PORT}/`);
+    assert.ok(url.includes(`:${TEST_PORT}/`), url);
+    const reply = await fetch(url, { method: r.method, headers: r.headers, body: r.body });
     return { status: reply.status, arrayBuffer: await reply.arrayBuffer() };
   },
 };
@@ -175,7 +195,18 @@ const notesOn = (d: FakeDevice) =>
 test("built plugin: pair, first sync, edit, delete, conflict", { skip: !hasTailscale && "needs Tailscale" }, async (t) => {
   const Module = require("module");
   const load = Module._load;
-  Module._load = (id: string, ...rest: unknown[]) => (id === "obsidian" ? obsidian : load(id, ...rest));
+  const http = require("http");
+  const testHttp = {
+    ...http,
+    createServer: (...args: unknown[]) => {
+      const server = http.createServer(...args);
+      const listen = server.listen.bind(server);
+      server.listen = (_port: number, ...more: unknown[]) => listen(TEST_PORT, ...more);
+      return server;
+    },
+  };
+  Module._load = (id: string, ...rest: unknown[]) =>
+    id === "obsidian" ? obsidian : id === "http" ? testHttp : load(id, ...rest);
   const g = globalThis as any;
   g.window = globalThis;
   g.document = { visibilityState: "visible" };
@@ -300,6 +331,38 @@ test("built plugin: pair, first sync, edit, delete, conflict", { skip: !hasTails
   laptop.app.tab.display();
   platform.isDesktopApp = false;
   phone.app.tab.display();
+
+  // The logo is inside the built file, on the button and on the settings page.
+  assert.match(brand.icons.get(brand.ribbon) ?? "", /<image href="data:image\/png;base64,/);
+  assert.match(brand.images.at(-1) ?? "", /^data:image\/webp;base64,/);
+
+  // A short drop in the middle of a sync is retried without anyone doing anything.
+  for (const route of ["/v1/list", "/v1/read"]) {
+    const text = `changed before a drop at ${route}`;
+    laptopFiles.put("keep.md", text);
+    (laptop as any).onVaultChange();
+    dropOnce = route;
+    await (phone as any).poll();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(dropOnce, "", "the drop happened");
+    assert.notEqual(phoneFiles.get("keep.md"), text);
+    // The connection is back. Nothing else changes, and nobody taps anything.
+    for (let i = 0; i < 12 && phoneFiles.get("keep.md") !== text; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      await (phone as any).poll();
+    }
+    assert.equal(phoneFiles.get("keep.md"), text, `retried after a drop at ${route}`);
+  }
+
+  // A rename on the laptop to a skipped name leaves the phone's copy, and says so.
+  laptopFiles.put("Why.md", "keep me");
+  await phone.syncNow(true);
+  laptopFiles.put("Why?.md", "keep me");
+  laptopFiles.del("Why.md");
+  await phone.syncNow(true);
+  assert.equal(phoneFiles.get("Why.md"), "keep me", phone.status);
+  assert.ok(notices.some((n) => n.includes("Why.md -> Why?.md")), "the user is told");
+  assert.match(phone.status, /1 old copies kept/);
 
   // Removing the phone on the laptop blocks it.
   await laptop.server.removeDevice(laptop.data.mainState.devices[0].id);

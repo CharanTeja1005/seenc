@@ -1,7 +1,7 @@
 {
   "id": "seenc",
   "name": "Seenc Sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAppVersion": "1.7.2",
   "description": "Syncs a vault between your own devices over Tailscale. No cloud.",
   "author": "seenc",

@@ -2,7 +2,7 @@ import { encode, hashOf, merge3, mergeableText } from "./content.ts";
 import { readExpected, safeRemove, safeWrite } from "./files.ts";
 import { conflictPath } from "./paths.ts";
 import { plan } from "./plan.ts";
-import type { Action, BaseEntry, BaseStore, Listing, Replica, Skipped } from "./types.ts";
+import type { Action, BaseEntry, BaseStore, Kept, Listing, Replica, Skipped } from "./types.ts";
 
 export const MAX_UNCONFIRMED_DELETES = 10;
 
@@ -23,6 +23,8 @@ export interface SyncReport {
   merged: string[];
   conflicts: { path: string; copy: string }[];
   skipped: Skipped[];
+  /** Not deleted, because the file moved to a place that does not sync. */
+  kept: Kept[];
   heldDeletes: string[];
   /** Left for the next sync, because of a change or an error. */
   retry: { path: string; reason: string }[];
@@ -45,7 +47,7 @@ export async function sync(options: SyncOptions): Promise<SyncReport> {
     ...((await options.local.links?.()) ?? []),
     ...((await options.remote.links?.()) ?? []),
   ];
-  const { actions, skipped } = plan(entries, localFiles, remoteFiles, links);
+  const { actions, skipped, kept } = plan(entries, localFiles, remoteFiles, links);
 
   const report: SyncReport = {
     copied: [],
@@ -53,10 +55,18 @@ export async function sync(options: SyncOptions): Promise<SyncReport> {
     merged: [],
     conflicts: [],
     skipped,
+    kept: kept.map(({ path, movedTo }) => ({ path, movedTo })),
     heldDeletes: [],
     retry: [],
   };
   const ctx: Context = { ...options, entries, localFiles, remoteFiles, report };
+
+  for (const { path, movedTo, movedHash } of kept) {
+    const entry = entries.get(path)!;
+    if (entry.moved?.to !== movedTo || entry.moved.hash !== movedHash) {
+      await options.base.set(path, { ...entry, moved: { to: movedTo, hash: movedHash } });
+    }
+  }
 
   const deletes = actions.filter((a) => a.type === "delete").map((a) => a.path);
   const holdDeletes =
@@ -84,7 +94,9 @@ async function apply(ctx: Context, action: Action): Promise<void> {
       return base.delete(path);
 
     case "same": {
-      if (ctx.entries.get(path)?.hash === action.hash) return;
+      const known = ctx.entries.get(path);
+      // Back on both sides: write a fresh record, which forgets any move.
+      if (known?.hash === action.hash && !known.moved) return;
       return record(ctx, path, await readExpected(local, path, action.hash));
     }
 

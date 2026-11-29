@@ -2,12 +2,14 @@ import { FileSystemAdapter, Notice, Platform, Plugin, requestUrl } from "obsidia
 import type { Server } from "node:http";
 import { isConflictPath } from "../core/paths.ts";
 import { resolveConflict, restoreVersion } from "../core/resolve.ts";
+import { retryDelay } from "../core/retry.ts";
 import { sync, type SyncReport } from "../core/sync.ts";
 import { RemoteVault, mainVersion, pairingStatus, requestPairing, type Send } from "../net/client.ts";
 import { listen, tailscaleIp } from "../net/http.ts";
 import { PORT, formatCode, parseCode } from "../net/protocol.ts";
 import { SyncServer, randomText, type MainState } from "../net/server.ts";
 import { JournalBaseStore } from "./base-store.ts";
+import { ICON, registerIcon } from "./brand.ts";
 import { nodeLinks } from "./links.ts";
 import { BackupModal, ConflictModal, ask } from "./modals.ts";
 import { SettingsTab } from "./settings.ts";
@@ -18,7 +20,6 @@ const AFTER_EDIT_MS = 4000;
 const POLL_MS = 5000;
 const PAIR_POLL_MS = 2000;
 const PAIR_TIMEOUT_MS = 10 * 60 * 1000;
-const MAX_QUICK_RETRIES = 3;
 const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
 const PREVIEW_CHARS = 4000;
 
@@ -66,17 +67,21 @@ export default class SeencPlugin extends Plugin {
   private running = false;
   private again = false;
   private unloaded = false;
-  private retries = 0;
+  /** Syncs in a row that did not finish. */
+  private failures = 0;
   private lastVersion = -1;
   /** Questions the user said no to. Not asked again until "Sync now". */
   private declinedFirstSync = false;
   private declinedDeletes = "";
   private lastSkipped = "";
+  private lastKept = "";
   private pluginDir = "";
   /** Rises with every file change. Starting at the clock means a restart counts. */
   private version = Date.now();
 
   async onload() {
+    // First: Obsidian draws an icon as soon as something asks for it.
+    registerIcon();
     this.data = Object.assign(
       { role: Platform.isDesktopApp ? "main" : "client" },
       await this.loadData(),
@@ -95,7 +100,7 @@ export default class SeencPlugin extends Plugin {
       }),
     );
     this.addSettingTab(new SettingsTab(this.app, this));
-    this.addRibbonIcon("refresh-cw", "Seenc: sync now", () => void this.syncNow(true));
+    this.addRibbonIcon(ICON, "Seenc: sync now", () => void this.syncNow(true));
     this.addCommand({ id: "sync-now", name: "Sync now", callback: () => void this.syncNow(true) });
     this.addCommand({
       id: "restore",
@@ -274,6 +279,7 @@ export default class SeencPlugin extends Plugin {
     }
     this.running = true;
     if (manual) {
+      this.failures = 0;
       this.declinedFirstSync = false;
       this.declinedDeletes = "";
     }
@@ -283,6 +289,7 @@ export default class SeencPlugin extends Plugin {
     } catch (e) {
       this.status = `Not synced: ${message(e)}`;
       if (manual) new Notice(`Seenc: ${this.status}`);
+      this.retryLater();
     } finally {
       this.running = false;
       if (this.again && !this.unloaded) {
@@ -290,6 +297,14 @@ export default class SeencPlugin extends Plugin {
         this.syncSoon(AFTER_EDIT_MS);
       }
     }
+  }
+
+  /**
+   * The main's version number may not change again, so waiting for it to change
+   * is not enough after a failure.
+   */
+  private retryLater() {
+    if (!this.unloaded) this.syncSoon(retryDelay(this.failures++));
   }
 
   private async runSync(connection: Connection): Promise<SyncReport | null> {
@@ -354,6 +369,7 @@ export default class SeencPlugin extends Plugin {
       ? `${report.retry.length} files not synced yet: ${report.retry[0].reason}`
       : `Synced at ${new Date().toLocaleTimeString()} (${changed} changed)`;
     if (report.heldDeletes.length) this.status += `. ${report.heldDeletes.length} deletes waiting.`;
+    if (report.kept.length) this.status += `. ${report.kept.length} old copies kept.`;
     if (manual) new Notice(`Seenc: ${this.status}`);
 
     if (report.conflicts.length) {
@@ -369,9 +385,15 @@ export default class SeencPlugin extends Plugin {
     }
     this.lastSkipped = skipped;
 
-    // Files that changed mid-sync are usually ready a few seconds later.
-    if (!report.retry.length) this.retries = 0;
-    else if (this.retries++ < MAX_QUICK_RETRIES) this.syncSoon(AFTER_EDIT_MS);
+    const kept = report.kept.map((k) => `${k.path} -> ${k.movedTo}`).join("\n");
+    if (kept && (manual || kept !== this.lastKept)) {
+      new Notice(`Seenc kept old copies, because the new place does not sync:\n${kept}`, 20000);
+    }
+    this.lastKept = kept;
+
+    // A file that changed mid-sync, or a dropped link, usually clears up soon.
+    if (report.retry.length) this.retryLater();
+    else this.failures = 0;
   }
 
   // ---- backups ----

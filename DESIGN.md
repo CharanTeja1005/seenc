@@ -6,6 +6,9 @@ vaults only). Checked in the laptop's files: pairing, first sync, edits both
 ways, phone delete, auto-merge, same-line conflict, resolve with "Use the
 copy", restoring a deleted note, catching up after either app was closed, and
 one 169 KB photo from the phone. The phone side was not inspected directly.
+A later run also passed the bulk delete check: after "Not now" the laptop kept
+all 12 dummy notes; after "Delete them" all 12 were in its trash and backups
+with their original text.
 An earlier throwaway test showed that plain HTTP works over Tailscale.
 
 ## Roles
@@ -67,6 +70,9 @@ The base lists every file at the last sync, so a deleted file is still known.
 - Before any write, check the file has not changed since listing. If it has, skip.
 - Verify the hash of every transfer. No partial files.
 - Dropped connection or app closed: the next sync finishes the job.
+- After a failed or partial sync, the client retries by itself: after 4 seconds,
+  then doubling, up to every 5 minutes. (Before this, a short drop could leave a
+  change waiting until another change or a restart.)
 - Many deletes at once (over 10): ask first.
 - Empty file list from one side: stop and ask.
 - Back up a file before overwriting it (keep 10 days).
@@ -93,16 +99,33 @@ A link can lead outside the vault, for example to work files.
 - A folder with the same name on another device is skipped too.
 - Hidden folders such as `.obsidian` never sync, so links there do not matter.
 - Phones are not checked: there is no way to ask from a mobile plugin.
-- Tested with real links on Linux and a stand-in for Obsidian. Not yet run in
-  real Obsidian, or with Mac or Windows links.
+- Tested with real links on Linux, with a stand-in for Obsidian and in real
+  Obsidian (laptop main, Android phone, dummy files). The linked folder's note
+  was not seen on the phone, and the skip warning appeared (user's report). A phone note moved into a
+  same-named folder did not reach the outside folder. Not tested with Mac or
+  Windows links. Phone edits to previously synced linked files were only tested
+  with the stand-in.
 
 ## Names
 Names with `? : * " < > \|` can fail on Android. The plugin reports and skips them,
 never as deletions.
 
+A rename or move is a delete plus an add. If a file is moved to a skipped place
+(a skipped name, or a linked folder name), the other copy is **kept** and a
+warning names both paths.
+- Recognised when the moved file is unchanged. Once recognised, it stays kept
+  even if the moved file is edited.
+- Give the file a supported name to finish the rename. Deleting the skipped file
+  lets the delete go through.
+- Not recognised, so the old copy is deleted (with a backup): a file edited
+  before the first sync after the move, an empty file, or a file moved into a
+  linked folder on the main (sync never reads through a link).
+- If an identical copy appears in a skipped place when a file is deleted, the
+  delete is held too. This errs on the side of keeping.
+
 ## Onboarding
 1. Tailscale on both devices, same network. Back up the vault.
-2. Install the plugin on both from GitHub (BRAT).
+2. Install the plugin on both from GitHub (BRAT). Worked on the laptop and phone.
 3. Laptop: "Add device" shows a pairing code (address + one-time secret).
    It works once and expires after 10 minutes.
 4. New device, empty vault: paste the code. It sends its name.
@@ -154,8 +177,9 @@ never as deletions.
 - A lasting conflict badge (a notice and a "Resolve conflicts" command exist).
 
 ## To verify on real devices
-- Files over 1 MB (sent in several chunks) to and from Android.
+- A transfer interrupted partway through, on Android. (A 30 MB file went to the
+  phone and, after a rename there, came back with the same SHA-256.)
 - App killed while writing a new or non-Markdown file: it may be left partial.
   Notes being updated use Obsidian's one-step update.
-- The largest file the phone can handle.
-- Linked-folder protection in real Obsidian.
+- The largest file the phone can handle (30 MB worked once).
+- Linked-folder protection with Mac and Windows links.

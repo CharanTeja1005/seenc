@@ -158,3 +158,16 @@ test("the main refuses to read, write or remove through a link", async (t) => {
   assert.deepEqual(await contents(s.outside), { "secret.md": "work secret" });
   assert.deepEqual(await fs.readdir(s.outside), ["secret.md"], "no folders made outside");
 });
+
+test("a phone note moved into a linked folder name keeps the laptop's copy", async (t) => {
+  const s = await setup(t);
+  await fs.symlink(s.outside, `${s.root}/Work`);
+  s.phone.put("attempt.md", "important");
+  await s.run();
+  s.phone.put("Work/attempt.md", "important");
+  s.phone.del("attempt.md");
+  const report = await s.run();
+  assert.equal((await contents(s.root))["attempt.md"], "important");
+  assert.deepEqual(report.deleted, []);
+  assert.deepEqual(await fs.readdir(s.outside), ["secret.md"]);
+});

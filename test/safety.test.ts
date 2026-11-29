@@ -1,3 +1,4 @@
+import { retryDelay } from "../src/core/retry.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encode } from "../src/core/content.ts";
@@ -160,4 +161,10 @@ test("conflict copy names stay valid and recognisable", async () => {
   assert.ok(isConflictPath(name));
   assert.ok(name.endsWith("(conflict Vishs phone abcdef01).excalidraw.md"));
   assert.ok(encode(name.split("/")[1]).length <= 255);
+});
+
+test("retries come soon at first, then at most every five minutes", () => {
+  assert.deepEqual([0, 1, 2, 3].map(retryDelay), [4000, 8000, 16000, 32000]);
+  assert.equal(retryDelay(7), 300000);
+  assert.equal(retryDelay(5000), 300000);
 });

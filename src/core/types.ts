@@ -6,6 +6,11 @@ export interface BaseEntry {
   hash: string;
   /** Kept for mergeable notes only, as the ancestor for a 3-way merge. */
   text?: string;
+  /**
+   * Set while the other copy is being kept because this file moved where it does
+   * not sync. Remembered, so that editing the moved file does not lose track.
+   */
+  moved?: { to: string; hash: string };
 }
 
 /** One side of a sync: this device, or the main device. */
@@ -50,4 +55,10 @@ export type Action =
 export interface Skipped {
   path: string;
   reason: "unsupported-name" | "case-collision" | "linked";
+}
+
+/** A copy left in place: the other side moved the file where it does not sync. */
+export interface Kept {
+  path: string;
+  movedTo: string;
 }

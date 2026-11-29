@@ -5,7 +5,7 @@
   "scripts": {
     "test": "node --test \"test/*.test.ts\"",
     "check": "tsc",
-    "build": "esbuild src/obsidian/main.ts --bundle --format=cjs --banner:js='/* Includes node-diff3 (MIT). See THIRD-PARTY-LICENSES.md in the repository. */' --target=es2022 --external:obsidian --external:http --external:os --external:fs --external:node:* --outfile=dist/main.js && echo '{\"type\":\"commonjs\"}' > dist/package.json",
+    "build": "esbuild src/obsidian/main.ts --bundle --format=cjs --banner:js='/* Includes node-diff3 (MIT). See THIRD-PARTY-LICENSES.md in the repository. */' --target=es2022 --external:obsidian --external:http --external:os --external:fs --external:node:* --loader:.png=dataurl --loader:.webp=dataurl --outfile=dist/main.js && echo '{\"type\":\"commonjs\"}' > dist/package.json",
     "pretest": "npm run -s build"
   },
   "dependencies": {

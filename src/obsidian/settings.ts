@@ -1,4 +1,5 @@
 import { App, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
+import { HEADER } from "./brand.ts";
 import type SeencPlugin from "./main.ts";
 
 export class SettingsTab extends PluginSettingTab {
@@ -18,6 +19,13 @@ export class SettingsTab extends PluginSettingTab {
   display() {
     const { containerEl, plugin } = this;
     containerEl.empty();
+    containerEl.createEl("img", {
+      attr: {
+        src: HEADER,
+        alt: "Seenc Sync",
+        style: "display: block; width: 100%; max-width: 320px; margin: 0 auto 16px",
+      },
+    });
     new Setting(containerEl)
       .setName("Status")
       .setDesc(plugin.status)
