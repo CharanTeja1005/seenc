@@ -1,0 +1,7 @@
+node_modules/
+seenc-test-vault/
+*.zip
+share/
+dist/
+# early throwaway test, kept on this computer only
+connection-test/
